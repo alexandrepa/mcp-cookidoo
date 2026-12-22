@@ -92,6 +92,7 @@ uv run fastmcp dev inspector fastmcp.json           # MCP Inspector
 | `generate_recipe_structure` | Validate a new recipe and return its JSON |
 | `upload_custom_recipe` | Create a custom recipe from that JSON |
 | `update_custom_recipe` | Replace an existing custom recipe with that JSON |
+| `set_custom_recipe_image` | Upload a photo (JPEG/PNG, up to 10 MB) as a custom recipe's image |
 
 ## Recipe steps
 

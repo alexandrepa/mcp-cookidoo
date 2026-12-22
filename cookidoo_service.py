@@ -6,9 +6,11 @@ Module to encapsulate all cookidoo-api logic for interacting with the Cookidoo p
 
 import asyncio
 import os
+import time
 from dataclasses import dataclass
+from pathlib import Path
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, FormData
 from cookidoo_api import (
     Cookidoo,
     CookidooConfig,
@@ -29,6 +31,15 @@ from dotenv import load_dotenv
 
 from guided import to_instruction
 from schemas import CustomRecipe
+
+# Recipe photos are uploaded to Cloudinary with a signature from Cookidoo, as the
+# recipe edit page does (attributes of its <core-upload-modal> element)
+CLOUDINARY_UPLOAD_URL = "https://api-eu.cloudinary.com/v1_1/vorwerk-users-gc/image/upload"
+CLOUDINARY_API_KEY = "993585863591145"
+CLOUDINARY_UPLOAD_PRESET = "prod-customer-recipe-signed"
+IMAGE_SIGNATURE_PATH = "created-recipes/{language}/image/signature"
+IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+MAX_IMAGE_SIZE = 10 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,15 @@ def load_cookidoo_settings() -> CookidooSettings:
         language=os.getenv("COOKIDOO_LANGUAGE", "fr-FR"),
         device=machine,
     )
+
+
+def _read_image(image_path: Path) -> bytes:
+    path = image_path.expanduser()
+    if not path.is_file():
+        raise ValueError(f"No such file: {image_path}")
+    if path.stat().st_size > MAX_IMAGE_SIZE:
+        raise ValueError("The image must be at most 10 MB")
+    return path.read_bytes()
 
 
 class CookidooService:
@@ -240,6 +260,66 @@ class CookidooService:
                 hints=recipe.hints or [],
             ),
         )
+
+    async def upload_recipe_image(self, image_path: Path) -> str:
+        """
+        Upload a photo for a custom recipe and return its Cookidoo image path.
+
+        Cookidoo signs the upload parameters (it adds the upload preset itself), then the
+        file goes straight to Cloudinary, which runs Vorwerk's content moderation.
+
+        Raises:
+            ValueError: If the file is missing, too large, not JPEG/PNG or rejected
+        """
+        content_type = IMAGE_TYPES.get(image_path.suffix.lower())
+        if content_type is None:
+            raise ValueError("The image must be a .jpg, .jpeg or .png file")
+        data = await asyncio.to_thread(_read_image, image_path)
+
+        api = await self.client()
+        params = {"timestamp": str(int(time.time())), "source": "uw"}
+        url = api.api_endpoint / IMAGE_SIGNATURE_PATH.format(language=api.localization.language)
+        signed = await api._request_json("post", url, "signing image upload", json=params)
+
+        form = FormData()
+        for name, value in {
+            **params,
+            "api_key": CLOUDINARY_API_KEY,
+            "upload_preset": CLOUDINARY_UPLOAD_PRESET,
+            "signature": signed["signature"],
+        }.items():
+            form.add_field(name, value)
+        form.add_field("file", data, filename=image_path.name, content_type=content_type)
+        async with self._session.post(CLOUDINARY_UPLOAD_URL, data=form) as response:
+            result = await response.json()
+        if "error" in result:
+            raise ValueError(f"Image upload rejected: {result['error'].get('message')}")
+        if any(m.get("status") != "approved" for m in result.get("moderation", [])):
+            raise ValueError("Image rejected by content moderation")
+        return f"{result['public_id']}.{result['format']}"
+
+    async def set_custom_recipe_image(self, recipe_id: str, image_path: Path) -> str:
+        """
+        Upload a photo, make it the image of an existing custom recipe and return its path.
+
+        Patches only the image fields, as the web editor does: cookidoo-api's
+        update_custom_recipe resends the whole recipe and would drop the step annotation
+        fields it does not model.
+        """
+        image = await self.upload_recipe_image(image_path)
+        api = await self.client()
+        await api._ensure_endpoints()
+        url = api.api_endpoint / api._path("customer-recipes:recipe-details").format(
+            **api.localization.__dict__, id=recipe_id
+        )
+        await api._request_json(
+            "patch",
+            url,
+            "setting custom recipe image",
+            json={"image": image, "isImageOwnedByUser": True},
+            headers={"ACCEPT": "application/json"},
+        )
+        return image
 
     @property
     def localization_url(self) -> str | None:

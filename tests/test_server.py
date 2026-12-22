@@ -1,6 +1,7 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from cookidoo_api import Cookidoo, CookidooLocalizationConfig
@@ -9,7 +10,12 @@ from fastmcp.exceptions import ToolError
 from yarl import URL
 
 import server
-from cookidoo_service import CookidooService, CookidooSettings, load_cookidoo_settings
+from cookidoo_service import (
+    CLOUDINARY_UPLOAD_URL,
+    CookidooService,
+    CookidooSettings,
+    load_cookidoo_settings,
+)
 from guided import to_instruction
 from schemas import CustomRecipe, Step
 
@@ -35,6 +41,7 @@ def service(monkeypatch):
         "get_custom_recipe",
         "create_custom_recipe",
         "update_custom_recipe",
+        "set_custom_recipe_image",
     ):
         monkeypatch.setattr(svc, name, AsyncMock())
     monkeypatch.setattr(server, "_cookidoo_service", svc)
@@ -60,6 +67,7 @@ async def test_all_tools_registered():
         "generate_recipe_structure",
         "upload_custom_recipe",
         "update_custom_recipe",
+        "set_custom_recipe_image",
     }
     assert prompts == {"create_thermomix_recipe"}
 
@@ -275,6 +283,103 @@ async def test_service_sends_settings_in_account_language(monkeypatch):
     assert expected[1].text == "Faire revenir l'oignon 3 min/120°C/vitesse 1."
     assert api.create_custom_recipe.await_args.args[0].instructions == expected
     assert api.update_custom_recipe.await_args.args[1].instructions == expected
+
+
+async def test_set_custom_recipe_image_tool(service, tmp_path):
+    service.set_custom_recipe_image.return_value = "prod/img/customer-recipe/abc.jpg"
+    text = await call("set_custom_recipe_image", recipe_id="01ABC", image_path="~/photo.jpg")
+    assert "prod/img/customer-recipe/abc.jpg" in text
+    recipe_id, path = service.set_custom_recipe_image.await_args.args
+    assert recipe_id == "01ABC" and path == Path("~/photo.jpg")
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def json(self):
+        return self.body
+
+
+def image_service(monkeypatch, upload_result):
+    """A service whose Cookidoo API and Cloudinary upload are mocked."""
+    request = AsyncMock(return_value={"signature": "s1g"})
+    api = SimpleNamespace(
+        _ensure_endpoints=AsyncMock(),
+        api_endpoint=URL("https://cookidoo.fr"),
+        _path=lambda name: "created-recipes/{language}/{id}",
+        localization=CookidooLocalizationConfig(country_code="fr", language="fr-FR"),
+        _request_json=request,
+    )
+    svc = CookidooService(CookidooSettings(email="a@b.c", password="x"))
+    monkeypatch.setattr(svc, "client", AsyncMock(return_value=api))
+    session = SimpleNamespace(post=MagicMock(return_value=FakeResponse(upload_result)))
+    svc._session = session
+    return svc, request, session
+
+
+async def test_service_signs_uploads_and_patches_image(monkeypatch, tmp_path):
+    photo = tmp_path / "photo.JPG"
+    photo.write_bytes(b"\xff\xd8jpeg")
+    svc, request, session = image_service(
+        monkeypatch,
+        {
+            "public_id": "prod/img/customer-recipe/abc",
+            "format": "jpg",
+            "moderation": [{"status": "approved"}],
+        },
+    )
+    assert await svc.set_custom_recipe_image("01ABC", photo) == "prod/img/customer-recipe/abc.jpg"
+
+    sign, patch = request.await_args_list
+    assert str(sign.args[1]) == "https://cookidoo.fr/created-recipes/fr-FR/image/signature"
+    assert set(sign.kwargs["json"]) == {"timestamp", "source"}
+
+    assert session.post.call_args.args[0] == CLOUDINARY_UPLOAD_URL
+    fields = {f[0]["name"]: f[2] for f in session.post.call_args.kwargs["data"]._fields}
+    assert fields["signature"] == "s1g"
+    assert fields["upload_preset"] == "prod-customer-recipe-signed"
+    assert fields["timestamp"] == sign.kwargs["json"]["timestamp"]
+    assert fields["file"] == b"\xff\xd8jpeg"
+
+    assert patch.args[0] == "patch"
+    assert str(patch.args[1]) == "https://cookidoo.fr/created-recipes/fr-FR/01ABC"
+    assert patch.kwargs["json"] == {
+        "image": "prod/img/customer-recipe/abc.jpg",
+        "isImageOwnedByUser": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "upload_result, match",
+    [
+        ({"error": {"message": "Invalid Signature"}}, "Invalid Signature"),
+        ({"public_id": "x", "format": "jpg", "moderation": [{"status": "rejected"}]}, "moder"),
+    ],
+)
+async def test_service_reports_rejected_uploads(monkeypatch, tmp_path, upload_result, match):
+    photo = tmp_path / "photo.png"
+    photo.write_bytes(b"png")
+    svc, request, _ = image_service(monkeypatch, upload_result)
+    with pytest.raises(ValueError, match=match):
+        await svc.set_custom_recipe_image("01ABC", photo)
+    assert request.await_count == 1  # signed, never patched
+
+
+async def test_service_checks_image_file_first(monkeypatch, tmp_path):
+    svc, request, _ = image_service(monkeypatch, {})
+    (tmp_path / "photo.gif").write_bytes(b"gif")
+    with pytest.raises(ValueError, match=".jpg"):
+        await svc.upload_recipe_image(tmp_path / "photo.gif")
+    with pytest.raises(ValueError, match="No such file"):
+        await svc.upload_recipe_image(tmp_path / "missing.jpg")
+    request.assert_not_awaited()
 
 
 async def test_prompt_inserts_dish():
