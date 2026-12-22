@@ -327,6 +327,25 @@ async def update_custom_recipe(recipe_id: str, recipe_json: str) -> str:
     return f"Recipe '{updated.name}' updated.\nRecipe ID: {updated.id}\nURL: {updated.url}"
 
 
+@mcp.tool(annotations={**WRITE, "destructiveHint": True, "idempotentHint": True})
+async def set_custom_recipe_image(recipe_id: str, image_path: str) -> str:
+    """
+    Upload a photo and set it as the image of one of the user's custom recipes,
+    replacing the current one. The rest of the recipe is unchanged.
+
+    Only call this after the user explicitly approved the image.
+
+    Args:
+        recipe_id: The custom recipe ID returned by list_custom_recipes or upload_custom_recipe
+        image_path: Path to a local .jpg, .jpeg or .png file of at most 10 MB
+    """
+    try:
+        image = await _get_service().set_custom_recipe_image(recipe_id, Path(image_path))
+    except Exception as e:
+        raise ToolError(f"Image upload failed: {e}") from e
+    return f"Image set on recipe {recipe_id}.\nImage: {image}"
+
+
 @mcp.prompt
 def create_thermomix_recipe(dish: str, language: str = "en") -> str:
     """

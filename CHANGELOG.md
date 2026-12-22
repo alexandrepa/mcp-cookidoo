@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `set_custom_recipe_image`: upload a local JPEG or PNG photo (up to 10 MB) as the image of a
+  custom recipe. Like the Cookidoo web editor, the upload is signed by Cookidoo and sent to
+  Cloudinary, then only the recipe's image fields are changed
+
 ## [1.1.0] - 2026-10-20
 
 ### Added
