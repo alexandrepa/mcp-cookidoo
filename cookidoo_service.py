@@ -30,6 +30,33 @@ from dotenv import load_dotenv
 from guided import to_instruction
 from schemas import CustomRecipe
 
+# Fields Cookidoo accepts together in one custom-recipe PATCH, one group per section of
+# its web editor. A PATCH mixing fields of different groups fails with a 400 ("Sorry, a
+# problem has occurred."), so the full payload built by cookidoo-api is split.
+PATCH_SECTIONS = (
+    ("name",),
+    ("tools",),
+    ("yield", "prepTime", "cookTime", "totalTime"),
+    ("ingredients",),
+    ("instructions",),
+    ("hints",),
+    ("image", "isImageOwnedByUser"),
+    ("workStatus",),
+    ("recipeMetadata",),
+)
+
+
+class SectionedCookidoo(Cookidoo):
+    """Cookidoo client that patches custom recipes one editor section at a time."""
+
+    async def _patch_custom_recipe(self, recipe_id, payload, operation) -> None:
+        known = {field for section in PATCH_SECTIONS for field in section}
+        sections = [*PATCH_SECTIONS, *((field,) for field in payload if field not in known)]
+        for section in sections:
+            part = {field: payload[field] for field in section if field in payload}
+            if part:
+                await super()._patch_custom_recipe(recipe_id, part, operation)
+
 
 @dataclass(frozen=True)
 class CookidooSettings:
@@ -109,7 +136,7 @@ class CookidooService:
 
             self._session = ClientSession()
             try:
-                client = Cookidoo(
+                client = SectionedCookidoo(
                     session=self._session,
                     cfg=CookidooConfig(
                         email=self.settings.email,

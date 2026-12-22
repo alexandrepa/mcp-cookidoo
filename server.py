@@ -83,6 +83,16 @@ def _split_list(text: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
+def _describe(error: Exception) -> str:
+    """The error message, with the HTTP status cookidoo-api leaves in the cause."""
+    cause = error.__cause__
+    status = getattr(cause, "status", None)
+    if status is None:
+        return str(error)
+    reason = "rate limited, try again in a minute" if status == 429 else cause.message
+    return f"{error} (HTTP {status}: {reason})"
+
+
 def _parse_recipe_json(recipe_json: str) -> CustomRecipe:
     try:
         return CustomRecipe.model_validate_json(recipe_json)
@@ -110,7 +120,7 @@ async def connect_to_cookidoo() -> str:
     try:
         await service.login()
     except Exception as e:
-        raise ToolError(f"Connection failed: {e}") from e
+        raise ToolError(f"Connection failed: {_describe(e)}") from e
     return f"Connected to {service.localization_url} as {service.settings.email}"
 
 
@@ -143,7 +153,7 @@ async def search_recipes(
             max_results=max_results,
         )
     except Exception as e:
-        raise ToolError(f"Search failed: {e}") from e
+        raise ToolError(f"Search failed: {_describe(e)}") from e
 
     if not result.recipes:
         return "No recipes found. Try fewer or more common ingredients."
@@ -164,7 +174,7 @@ async def get_recipe_details(recipe_id: str) -> str:
     try:
         recipe = await _get_service().get_recipe_details(recipe_id)
     except Exception as e:
-        raise ToolError(f"Failed to get recipe details: {e}") from e
+        raise ToolError(f"Failed to get recipe details: {_describe(e)}") from e
 
     lines = [
         f"Name: {recipe.name}",
@@ -203,7 +213,7 @@ async def list_custom_recipes() -> str:
     try:
         recipes = await _get_service().list_custom_recipes()
     except Exception as e:
-        raise ToolError(f"Failed to list custom recipes: {e}") from e
+        raise ToolError(f"Failed to list custom recipes: {_describe(e)}") from e
 
     if not recipes:
         return "No custom recipes on this account yet."
@@ -226,7 +236,7 @@ async def get_custom_recipe(recipe_id: str) -> str:
     try:
         r, instructions = await _get_service().get_custom_recipe(recipe_id)
     except Exception as e:
-        raise ToolError(f"Failed to get custom recipe: {e}") from e
+        raise ToolError(f"Failed to get custom recipe: {_describe(e)}") from e
 
     recipe = {
         "name": r.name,
@@ -303,7 +313,7 @@ async def upload_custom_recipe(recipe_json: str) -> str:
     try:
         created = await _get_service().create_custom_recipe(recipe)
     except Exception as e:
-        raise ToolError(f"Upload failed: {e}") from e
+        raise ToolError(f"Upload failed: {_describe(e)}") from e
     return f"Recipe '{created.name}' created.\nRecipe ID: {created.id}\nURL: {created.url}"
 
 
@@ -323,7 +333,7 @@ async def update_custom_recipe(recipe_id: str, recipe_json: str) -> str:
     try:
         updated = await _get_service().update_custom_recipe(recipe_id, recipe)
     except Exception as e:
-        raise ToolError(f"Update failed: {e}") from e
+        raise ToolError(f"Update failed: {_describe(e)}") from e
     return f"Recipe '{updated.name}' updated.\nRecipe ID: {updated.id}\nURL: {updated.url}"
 
 

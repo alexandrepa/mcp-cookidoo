@@ -1,15 +1,22 @@
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from cookidoo_api import Cookidoo, CookidooLocalizationConfig
+from aiohttp import ClientResponseError
+from cookidoo_api import Cookidoo, CookidooLocalizationConfig, CookidooRequestException
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from yarl import URL
 
 import server
-from cookidoo_service import CookidooService, CookidooSettings, load_cookidoo_settings
+from cookidoo_service import (
+    PATCH_SECTIONS,
+    CookidooService,
+    CookidooSettings,
+    SectionedCookidoo,
+    load_cookidoo_settings,
+)
 from guided import to_instruction
 from schemas import CustomRecipe, Step
 
@@ -119,6 +126,51 @@ async def test_upload_rejects_invalid_json(service):
     with pytest.raises(ToolError, match="Invalid recipe data"):
         await call("upload_custom_recipe", recipe_json="{not json")
     service.create_custom_recipe.assert_not_awaited()
+
+
+def http_error(status, message):
+    error = CookidooRequestException("Update custom recipe failed due to request exception.")
+    error.__cause__ = ClientResponseError(None, (), status=status, message=message)
+    return error
+
+
+@pytest.mark.parametrize(
+    "status, message, expected",
+    [
+        (400, "Bad Request", "(HTTP 400: Bad Request)"),
+        (429, "Too Many Requests", "(HTTP 429: rate limited, try again in a minute)"),
+    ],
+)
+async def test_errors_report_http_status(service, status, message, expected):
+    service.update_custom_recipe.side_effect = http_error(status, message)
+    with pytest.raises(ToolError) as raised:
+        await call("update_custom_recipe", recipe_id="01ABC", recipe_json=json.dumps(RECIPE))
+    assert str(raised.value).endswith(expected)
+
+
+async def test_recipe_patch_is_split_into_editor_sections():
+    payload = Cookidoo._build_custom_recipe_payload(
+        name="Soupe",
+        ingredients=["1 oignon"],
+        steps=["Éplucher."],
+        servings=4,
+        active_time=600,
+        total_time=1800,
+        hints=["Chaud"],
+        machine_types=["TM6"],
+        unit_text="portion",
+        image=None,
+        image_owned_by_user=False,
+        work_status="PRIVATE",
+        requires_annotations_check=False,
+    )
+    client = SectionedCookidoo.__new__(SectionedCookidoo)
+    with patch.object(Cookidoo, "_patch_custom_recipe", AsyncMock()) as single_patch:
+        await client._patch_custom_recipe("01ABC", {**payload, "newField": 1}, "update")
+    parts = [c.args[1] for c in single_patch.await_args_list]
+    assert [tuple(part) for part in parts[:-1]] == list(PATCH_SECTIONS)
+    assert parts[-1] == {"newField": 1}
+    assert {k: v for part in parts for k, v in part.items()} == {**payload, "newField": 1}
 
 
 async def test_search_splits_ingredients(service):
