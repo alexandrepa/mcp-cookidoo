@@ -173,6 +173,31 @@ async def test_recipe_patch_is_split_into_editor_sections():
     assert {k: v for part in parts for k, v in part.items()} == {**payload, "newField": 1}
 
 
+@pytest.mark.parametrize(
+    "outcomes, succeeds, calls",
+    [
+        ([400, 400, None, None], True, 4),  # recipe just created: the first section is retried
+        ([400] * 5, False, 5),  # gives up after the last delay
+        ([429], False, 1),  # other errors are not retried
+        ([None, 400], False, 2),  # nor are later sections
+    ],
+)
+async def test_first_patch_is_retried_on_new_recipe(outcomes, succeeds, calls):
+    client = SectionedCookidoo.__new__(SectionedCookidoo)
+    effects = [status and http_error(status, "x") for status in outcomes]
+    with (
+        patch.object(Cookidoo, "_patch_custom_recipe", AsyncMock(side_effect=effects)) as patched,
+        patch("cookidoo_service.asyncio.sleep", AsyncMock()),
+    ):
+        update = client._patch_custom_recipe("01ABC", {"name": "a", "hints": "b"}, "update")
+        if succeeds:
+            await update
+        else:
+            with pytest.raises(CookidooRequestException):
+                await update
+    assert patched.await_count == calls
+
+
 async def test_search_splits_ingredients(service):
     service.search_recipes.return_value = SimpleNamespace(
         total=1, recipes=[SimpleNamespace(name="Gratin", id="r1", url="https://x/r1")]
