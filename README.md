@@ -97,7 +97,8 @@ uv run fastmcp dev inspector fastmcp.json           # MCP Inspector
 
 A step is either plain text, or an object with Thermomix settings preset in guided cooking
 and/or ingredient links. The text holds one `{settings}` placeholder per setting, replaced
-by the setting written out in the account's language:
+by the setting written out in the account's language (French, English or Portuguese; other
+languages use English):
 
 ```json
 {

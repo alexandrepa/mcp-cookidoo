@@ -69,6 +69,43 @@ def test_render(settings, french, english):
         assert render(parsed, "en-GB") == english
 
 
+def test_format_time_localized_units():
+    words = {"h": "h", "min": "min", "sec": "seg"}
+    assert format_time(5, words) == "5 seg"
+    assert format_time(90, words) == "1 min 30 seg"
+    assert format_time(0.5, words) == "0.5 seg"
+
+
+@pytest.mark.parametrize(
+    ("settings", "portuguese"),
+    [
+        ({"time": 600, "temperature": "100", "speed": "1"}, "10 min/100°C/vel 1"),
+        (
+            {"time": 1200, "temperature": "100", "speed": "soft", "reverse": True},
+            "20 min/100°C/sentido inverso/vel colher",
+        ),
+        ({"time": 5, "speed": "5"}, "5 seg/vel 5"),
+        ({"time": 1200, "temperature": "varoma", "speed": "1"}, "20 min/Varoma/vel 1"),
+        ({"mode": "dough", "time": 120}, "Amassar/2 min"),
+        (
+            {"mode": "browning", "time": 300, "temperature": "160", "power": "intense"},
+            "Alta temperatura/5 min/160°C/intenso",
+        ),
+        (
+            {"mode": "steaming", "time": 1200, "speed": "1", "accessory": "simmering_basket"},
+            "Modo Varoma/20 min/cesto/vel 1",
+        ),
+        ({"mode": "turbo", "time": 0.5, "pulses": 3}, "Turbo/0.5 seg/3 vezes"),
+        ({"mode": "rice_cooker"}, "Panela de arroz"),
+        ({"mode": "warm_up", "temperature": "37", "speed": "2"}, "Aquecer/37°C/vel 2"),
+        ({"mode": "blend", "time": 60, "speed": "10"}, "Triturar/1 min/vel 10"),
+    ],
+)
+def test_render_portuguese(settings, portuguese):
+    parsed = step("{settings}", settings).settings[0]
+    assert render(parsed, "pt-PT") == portuguese
+
+
 @pytest.mark.parametrize(
     ("settings", "annotation"),
     [
