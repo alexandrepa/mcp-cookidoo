@@ -14,6 +14,7 @@ from cookidoo_api import (
     CookidooConfig,
     CookidooCreateCustomRecipe,
     CookidooCustomRecipe,
+    CookidooRequestException,
     CookidooSearchResult,
     CookidooShoppingRecipeDetails,
     CookidooUpdateCustomRecipe,
@@ -45,6 +46,10 @@ PATCH_SECTIONS = (
     ("recipeMetadata",),
 )
 
+# For about two seconds after its creation, a recipe rejects every PATCH with the same 400
+# (see miaucl/cookidoo-api#300), so the first section is retried with these pauses.
+NEW_RECIPE_RETRY_DELAYS = (1.5, 1.5, 2, 2)
+
 
 class SectionedCookidoo(Cookidoo):
     """Cookidoo client that patches custom recipes one editor section at a time."""
@@ -52,10 +57,19 @@ class SectionedCookidoo(Cookidoo):
     async def _patch_custom_recipe(self, recipe_id, payload, operation) -> None:
         known = {field for section in PATCH_SECTIONS for field in section}
         sections = [*PATCH_SECTIONS, *((field,) for field in payload if field not in known)]
-        for section in sections:
-            part = {field: payload[field] for field in section if field in payload}
-            if part:
-                await super()._patch_custom_recipe(recipe_id, part, operation)
+        parts = [{f: payload[f] for f in section if f in payload} for section in sections]
+        delays = iter(NEW_RECIPE_RETRY_DELAYS)
+        for part in filter(None, parts):
+            while True:
+                try:
+                    await super()._patch_custom_recipe(recipe_id, part, operation)
+                    break
+                except CookidooRequestException as e:
+                    delay = next(delays, None)
+                    if delay is None or getattr(e.__cause__, "status", None) != 400:
+                        raise
+                    await asyncio.sleep(delay)
+            delays = iter(())  # the recipe accepts changes: a later 400 is a real error
 
 
 @dataclass(frozen=True)
