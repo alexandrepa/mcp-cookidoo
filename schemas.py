@@ -9,6 +9,9 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 
 PLACEHOLDER = "{settings}"
+# Generous, so that recipes already on Cookidoo can be read, edited and saved again
+MAX_SERVINGS = 200
+MAX_MINUTES = 30 * 24 * 60  # 30 days
 MAX_TIME = 359940  # 99 h 59 min, the longest duration Cookidoo accepts
 
 Speed = Literal[
@@ -203,9 +206,13 @@ class CustomRecipe(BaseModel):
         description="Cooking steps: plain text, or a Step with machine settings and links",
         min_length=1,
     )
-    servings: int = Field(default=4, description="Number of servings", ge=1, le=20)
-    prep_time: int = Field(default=30, description="Preparation time in minutes", ge=1, le=1440)
-    total_time: int = Field(default=60, description="Total cooking time in minutes", ge=1, le=1440)
+    servings: int = Field(default=4, description="Number of servings", ge=1, le=MAX_SERVINGS)
+    prep_time: int = Field(
+        default=30, description="Preparation time in minutes", ge=1, le=MAX_MINUTES
+    )
+    total_time: int = Field(
+        default=60, description="Total cooking time in minutes", ge=1, le=MAX_MINUTES
+    )
     hints: list[str] | None = Field(default=None, description="Optional cooking tips or hints")
 
     @model_validator(mode="after")
