@@ -198,12 +198,20 @@ class CookidooService:
         Return the authenticated client, logging in on first use.
 
         Concurrent first calls share one login: each login closes the previous session,
-        which the other calls would be using.
+        which the other calls would be using. An expiring session is renewed here rather than
+        inside the next request, to log in again when Cookidoo refuses to renew it.
         """
-        if self._api_client is not None:
-            return self._api_client
+        api = self._api_client
+        if api is not None and not api._is_token_expiring():
+            return api
         async with self._lock:
-            return self._api_client or await self._login()
+            if self._api_client is None:
+                return await self._login()
+            try:
+                await self._api_client._ensure_token()
+            except CookidooAuthException:
+                return await self._login()
+            return self._api_client
 
     async def _close_session(self) -> None:
         self._api_client = None

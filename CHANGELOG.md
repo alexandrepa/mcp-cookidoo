@@ -9,6 +9,19 @@
   contained the written setting, e.g. "Rice cooker {settings}" (#12, reported by @herp75)
 - A refused login shows a readable error instead of a long URL, which could contain the
   account's email
+- Steps starting with a quantity lost part of it: "1.5 l of water" became "5 l of water" and
+  "2-3 minutes" became "3 minutes"
+- Some recipes read with `get_custom_recipe` could not be saved again: more than 20 servings,
+  more than 24 hours, or an active time longer than the total. The limits are now 200 servings
+  and 30 days
+- `get_custom_recipe` warns when a step has machine settings this server does not support, which
+  `update_custom_recipe` would remove
+- When Cookidoo refuses to renew the session, the server logs in again instead of failing every
+  call until `connect_to_cookidoo`
+- HTML entities such as `&amp;` are decoded in the steps and notes of catalogue recipes
+- The `create_thermomix_recipe` prompt failed on dish names containing a backslash
+
+Most of these were first found and fixed by @herp75 in their fork (#12)
 
 ## [1.2.0] - 2027-01-01
 

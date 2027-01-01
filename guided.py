@@ -308,3 +308,15 @@ def from_raw(instruction: object) -> str | Step:
     if not (settings_list or ingredients):
         return text
     return Step(text=rebuilt + text[start:], settings=settings_list, ingredients=ingredients)
+
+
+def loses_settings(instruction: object, step: str | Step) -> bool:
+    """Whether from_raw dropped machine settings it cannot represent, e.g. an unknown mode."""
+    if not isinstance(instruction, Mapping):
+        return False
+    settings = [
+        annotation
+        for annotation in instruction.get("annotations") or []
+        if isinstance(annotation, Mapping) and annotation.get("type") != "INGREDIENT"
+    ]
+    return len(settings) > (0 if isinstance(step, str) else len(step.settings))

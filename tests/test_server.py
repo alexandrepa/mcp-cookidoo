@@ -116,6 +116,25 @@ async def test_generate_keeps_commas_and_accepts_lists(service):
     assert recipe["hints"] == ["Serve warm, with salad"]
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("1. Mix", "Mix"),
+        ("2) Mix", "Mix"),
+        ("3- Mix", "Mix"),
+        ("- Mix", "Mix"),
+        ("4.Éplucher", "Éplucher"),
+        ("•Mix", "Mix"),
+        ("1. 1.5 l of water", "1.5 l of water"),
+        ("1.5 l of water", "1.5 l of water"),
+        ("2-3 minutes of rest", "2-3 minutes of rest"),
+        ("-18°C: freeze", "-18°C: freeze"),
+    ],
+)
+def test_numbering_is_removed_but_not_quantities(text, expected):
+    assert server._steps(text) == server._steps([text]) == [expected]
+
+
 async def test_prep_time_cannot_exceed_total_time(service):
     with pytest.raises(ToolError, match="prep_time"):
         await call(
@@ -265,6 +284,50 @@ async def test_get_custom_recipe_returns_editable_json(service):
     assert json.loads(text.split("\n\n", 1)[1]) == RECIPE
 
 
+@pytest.mark.parametrize(
+    "stored, expected",
+    [
+        ({"serving_size": 24}, {"servings": 24}),
+        ({"total_time": 48 * 3600}, {"total_time": 2880}),
+        ({"active_time": 3600, "total_time": 1800}, {"prep_time": 30, "total_time": 30}),
+        ({"active_time": 0, "total_time": 0}, {"prep_time": 1, "total_time": 1}),
+    ],
+)
+async def test_recipes_read_can_be_saved_again(service, stored, expected):
+    recipe, raw = custom_recipe(["Servir."], ["1 oignon"])
+    vars(recipe).update(stored)
+    service.get_custom_recipe.return_value = (recipe, raw)
+    text = await call("get_custom_recipe", recipe_id="01ABC")
+    data = CustomRecipe.model_validate_json(text.split("\n\n", 1)[1]).model_dump()
+    assert {key: data[key] for key in expected} == expected
+
+
+async def test_get_custom_recipe_warns_about_unsupported_settings(service):
+    recipe, raw = custom_recipe(["Éplucher.", Step(**SAUTE)], ["1 oignon"])
+    raw.append(
+        {
+            "type": "STEP",
+            "text": "Cuire sous vide 1 h.",
+            "annotations": [
+                {
+                    "type": "MODE",
+                    "name": "sous_vide",
+                    "data": {"time": 3600},
+                    "position": {"offset": 6, "length": 13},
+                }
+            ],
+        }
+    )
+    service.get_custom_recipe.return_value = (recipe, raw)
+    assert (await call("get_custom_recipe", recipe_id="01ABC")).startswith("Warning: step(s) 3 ")
+    service.get_custom_recipe.return_value = (recipe, raw[:2])
+    assert (await call("get_custom_recipe", recipe_id="01ABC")).startswith("URL: ")
+
+
+def test_strip_markup_decodes_entities():
+    assert server._strip_markup("<b>Sel &amp; poivre</b>,&nbsp;5 min") == "Sel & poivre, 5 min"
+
+
 SAUTE = {
     "text": "Faire revenir l'oignon {settings}.",
     "settings": [
@@ -348,6 +411,26 @@ async def test_concurrent_first_calls_share_one_login(login):
     await svc.close()
 
 
+async def test_logs_in_again_when_the_session_cannot_be_renewed(login, monkeypatch):
+    svc = CookidooService(CookidooSettings(email="a@b.c", password="x"))
+    first = await svc.client()
+    first._logged_in = True
+    renew = AsyncMock()
+    monkeypatch.setattr(first, "refresh", renew)
+    assert await svc.client() is first  # expiring, and renewed
+    assert renew.await_count == 1
+
+    renew.side_effect = CookidooRequestException("timeout")
+    with pytest.raises(CookidooRequestException):  # a network error is not a refusal
+        await svc.client()
+    assert login.await_count == 1
+
+    renew.side_effect = CookidooAuthException("Token refresh failed (status 400).")
+    assert await svc.client() is not first
+    assert login.await_count == 2
+    await svc.close()
+
+
 @pytest.mark.parametrize(
     "query, expected",
     [
@@ -427,6 +510,12 @@ async def test_service_sends_settings_in_account_language(monkeypatch):
     assert expected[1].text == "Faire revenir l'oignon 3 min/120°C/vitesse 1."
     assert api.create_custom_recipe.await_args.args[0].instructions == expected
     assert api.update_custom_recipe.await_args.args[1].instructions == expected
+
+
+async def test_prompt_accepts_backslashes():
+    async with Client(server.mcp) as client:
+        result = await client.get_prompt("create_thermomix_recipe", {"dish": r"Tarte \d"})
+    assert r'"Tarte \d"' in result.messages[0].content.text
 
 
 async def test_prompt_inserts_dish():

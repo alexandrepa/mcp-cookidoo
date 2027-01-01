@@ -4,6 +4,7 @@ Cookidoo MCP Server
 Main server file containing MCP tool definitions for interacting with Cookidoo.
 """
 
+import html
 import json
 import re
 import tomllib
@@ -16,13 +17,16 @@ from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from cookidoo_service import CookidooService, load_cookidoo_settings
-from guided import from_raw, to_instruction
+from guided import from_raw, loses_settings, to_instruction
 from schemas import CustomRecipe, Step
 
 PROMPTS_DIR = Path(__file__).parent
 VERSION = tomllib.loads((PROMPTS_DIR / "pyproject.toml").read_text())["project"]["version"]
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
 WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+
+# "1. ", "2) ", "3- ", "- " or "1.Mix", but not a quantity: "1.5 l of water", "2-3 minutes"
+_NUMBERING = re.compile(r"^\s*(?:(?:\d+[.)-]|[-•*])\s+|(?:\d+[.)]|[-•*])(?=[^\W\d]))")
 
 # Module-level authenticated session, created lazily on first use
 _cookidoo_service: CookidooService | None = None
@@ -75,7 +79,7 @@ def _lines(value: list[str] | str, strip_numbering: bool = False) -> list[str]:
     """Accept a list, or a string with one item per line (commas are kept)."""
     items = value.split("\n") if isinstance(value, str) else value
     if strip_numbering:
-        items = [re.sub(r"^\s*(\d+[.)-]|[-•*])\s*", "", item) for item in items]
+        items = [_NUMBERING.sub("", item) for item in items]
     return [item.strip() for item in items if item.strip()]
 
 
@@ -120,7 +124,7 @@ def _minutes(seconds: int | None) -> str:
 
 
 def _strip_markup(text: str) -> str:
-    return re.sub(r"<[^>]+>", "", text).strip()
+    return html.unescape(re.sub(r"<[^>]+>", "", text)).replace("\xa0", " ").strip()
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -253,16 +257,31 @@ async def get_custom_recipe(recipe_id: str) -> str:
     except Exception as e:
         raise ToolError(f"Failed to get custom recipe: {_describe(e)}") from e
 
+    steps = [from_raw(instruction) for instruction in instructions]
+    lossy = [
+        str(number)
+        for number, (instruction, step) in enumerate(zip(instructions, steps, strict=True), 1)
+        if loses_settings(instruction, step)
+    ]
+    warning = ""
+    if lossy:
+        warning = (
+            f"Warning: step(s) {', '.join(lossy)} have machine settings this server does not "
+            "support. They are missing below, and update_custom_recipe would remove them from "
+            "the recipe (the text stays). Tell the user before updating.\n\n"
+        )
+    total_time = max(1, round(r.total_time / 60))
     recipe = {
         "name": r.name,
         "ingredients": r.ingredients,
-        "steps": [s if isinstance(s, str) else s.model_dump() for s in map(from_raw, instructions)],
+        "steps": [s if isinstance(s, str) else s.model_dump() for s in steps],
         "servings": r.serving_size,
-        "prep_time": max(1, round(r.active_time / 60)),
-        "total_time": max(1, round(r.total_time / 60)),
+        # Cookidoo may hold an active time longer than the total, which CustomRecipe refuses
+        "prep_time": min(max(1, round(r.active_time / 60)), total_time),
+        "total_time": total_time,
         "hints": r.hints or None,
     }
-    return f"URL: {r.url}\n\n{json.dumps(recipe, indent=2, ensure_ascii=False)}"
+    return f"{warning}URL: {r.url}\n\n{json.dumps(recipe, indent=2, ensure_ascii=False)}"
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -310,7 +329,7 @@ async def generate_recipe_structure(
         name: Recipe name (required)
         ingredients: Ingredients with quantities, as a list (or one per line)
         steps: Steps as a list: structured steps (see above) or plain text
-        servings: Number of servings (default: 4, range: 1-20)
+        servings: Number of servings (default: 4, range: 1-200)
         prep_time: Active preparation time in minutes (default: 30)
         total_time: Total time in minutes, at least prep_time (default: 60)
         hints: Optional cooking tips, as a list (or one per line)
@@ -383,7 +402,7 @@ def create_thermomix_recipe(dish: str, language: str = "en") -> str:
     """
     filename = "prompt_FR.md" if language.lower().startswith("fr") else "prompt.md"
     template = (PROMPTS_DIR / filename).read_text(encoding="utf-8")
-    return re.sub(r"\[[^\]]*\]", f'"{dish}"', template, count=1)
+    return re.sub(r"\[[^\]]*\]", lambda _: f'"{dish}"', template, count=1)
 
 
 if __name__ == "__main__":
