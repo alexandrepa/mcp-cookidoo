@@ -47,6 +47,21 @@ class ManualSettings(_Settings):
     )
     speed: Speed = Field(..., description=_SPEED)
     reverse: bool = Field(default=False, description="Reverse blade direction")
+    time_max: int | None = Field(
+        default=None,
+        le=MAX_TIME,
+        exclude_if=lambda value: value is None,
+        description=(
+            'End of a time range in seconds, only written in the text ("12-13 min"): the '
+            "machine is preset to time"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def check_range(self) -> "ManualSettings":
+        if self.time_max is not None and self.time_max <= self.time:
+            raise ValueError("time_max must be greater than time")
+        return self
 
 
 class DoughSettings(_Settings):
@@ -133,6 +148,15 @@ class IngredientLink(BaseModel):
 
     text: str = Field(..., min_length=1, description='Words of the step text, e.g. "les oignons"')
     ingredient: str = Field(..., min_length=1, description="The ingredient line, exactly as listed")
+    partial: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description=(
+            'True when the step uses part of a listed ingredient, e.g. "20 g of butter" out of '
+            '"70 g of butter": ingredient is then that part, not a line of the list. Set by '
+            "get_custom_recipe; keep it when editing"
+        ),
+    )
 
 
 class Step(BaseModel):
@@ -223,7 +247,7 @@ class CustomRecipe(BaseModel):
                     f"Step {number}: {PLACEHOLDER} needs a step object with its settings"
                 )
             for link in [] if isinstance(step, str) else step.ingredients:
-                if link.ingredient not in self.ingredients:
+                if not link.partial and link.ingredient not in self.ingredients:
                     raise ValueError(
                         f"Step {number}: {link.ingredient!r} is not in the ingredient list"
                     )

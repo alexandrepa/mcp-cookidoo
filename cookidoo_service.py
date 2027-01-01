@@ -323,6 +323,19 @@ class CookidooService:
             ),
         )
 
+    async def copy_recipe_to_custom(
+        self, recipe_id: str, servings: int | None = None
+    ) -> CookidooCustomRecipe:
+        """Copy a catalogue recipe into a new custom recipe (default: its own servings)."""
+        api = await self.client()
+        if servings is None:
+            servings = (await api.get_recipe_details(recipe_id)).serving_size
+        return await api.add_custom_recipe_from(recipe_id, servings)
+
+    async def delete_custom_recipe(self, recipe_id: str) -> None:
+        api = await self.client()
+        await api.remove_custom_recipe(recipe_id)
+
     @property
     def localization_url(self) -> str | None:
         """Base URL of the Cookidoo site, once connected."""

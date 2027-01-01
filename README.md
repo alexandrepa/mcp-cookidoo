@@ -92,6 +92,8 @@ uv run fastmcp dev inspector fastmcp.json           # MCP Inspector
 | `generate_recipe_structure` | Validate a new recipe and return its JSON |
 | `upload_custom_recipe` | Create a custom recipe from that JSON |
 | `update_custom_recipe` | Replace an existing custom recipe with that JSON |
+| `copy_recipe_to_custom` | Copy a catalogue recipe into your custom recipes, to adapt it |
+| `delete_custom_recipe` | Permanently delete a custom recipe, after confirmation |
 
 ## Recipe steps
 
@@ -112,7 +114,7 @@ A setting's `mode` selects its fields. The limits are those the Cookidoo API acc
 
 | `mode` | Fields | Written as (fr) |
 | --- | --- | --- |
-| `manual` (default) | `time` (s, up to 99 h 59), `temperature` (optional: `"37"`…`"95"` by 5, `"98"`, `"100"`…`"120"` by 5, or `"varoma"`), `speed`, `reverse` | `3 min/120°C/vitesse 1` |
+| `manual` (default) | `time` (s, up to 99 h 59), `temperature` (optional: `"37"`…`"95"` by 5, `"98"`, `"100"`…`"120"` by 5, or `"varoma"`), `speed`, `reverse`, `time_max` (optional, end of a range only written in the text: `12-13 min`) | `3 min/120°C/vitesse 1` |
 | `dough` | `time` | `Pétrin/2 min` |
 | `browning` | `time` (up to 30 min), `temperature` (`"140"`…`"160"` by 5), `power` (`gentle`, `intense`) | `Rissolage/5 min/160°C/intense` |
 | `steaming` | `time`, `speed` (up to `"5"`), `reverse`, `accessory` (`varoma`, `simmering_basket`, `varoma_and_simmering_basket`) | `Cuisson vapeur/20 min/Varoma/vitesse 1` |
@@ -129,7 +131,9 @@ Modes are written with their name, so the text should not repeat it ("then start
 {settings}" rather than "knead {settings}").
 
 `ingredients` links words of the step text (their first occurrence) to a line of the
-ingredient list. Invalid settings and links are rejected. `get_custom_recipe` returns steps
+ingredient list. With `"partial": true`, a link names part of a listed ingredient instead, such as
+"20 g of butter" out of 70 g, as in copies of catalogue recipes. Invalid settings and links are
+rejected. `get_custom_recipe` returns steps
 in the same format, so a recipe keeps its settings and links when edited.
 
 ## Development

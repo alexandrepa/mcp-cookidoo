@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `copy_recipe_to_custom`: copy a catalogue recipe into the user's custom recipes to adapt it,
+  optionally scaled to other servings
+- `delete_custom_recipe`: permanently delete a custom recipe. Without `confirm=true` it only
+  names the recipe it would delete
+
+### Changed
+- `upload_custom_recipe` and `update_custom_recipe` return the steps as Cookidoo shows them, with
+  the settings written out
+- Recipes whose steps link part of an ingredient ("20 g of butter" out of 70 g), as copies of
+  catalogue recipes do, can be updated: those links are marked with `partial`
+- Time ranges ("12-13 min") in the settings of a step are kept when a recipe is updated, as
+  `time_max`, and `get_custom_recipe` warns about the other ranges it cannot keep
+
+These come from ideas in @herp75's fork (#12)
+
 ## [1.3.0] - 2027-01-01
 
 ### Added

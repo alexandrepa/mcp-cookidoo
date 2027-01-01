@@ -11,19 +11,21 @@ import tomllib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from cookidoo_service import CookidooService, load_cookidoo_settings
 from guided import from_raw, loses_settings, to_instruction
-from schemas import CustomRecipe, Step
+from schemas import MAX_SERVINGS, CustomRecipe, Step
 
 PROMPTS_DIR = Path(__file__).parent
 VERSION = tomllib.loads((PROMPTS_DIR / "pyproject.toml").read_text())["project"]["version"]
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
 WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+DESTRUCTIVE = {**WRITE, "destructiveHint": True}
 
 # "1. ", "2) ", "3- ", "- " or "1.Mix", but not a quantity: "1.5 l of water", "2-3 minutes"
 _NUMBERING = re.compile(r"^\s*(?:(?:\d+[.)-]|[-•*])\s+|(?:\d+[.)]|[-•*])(?=[^\W\d]))")
@@ -45,11 +47,11 @@ mcp = FastMCP(
     "cookidoo-mcp-server",
     version=VERSION,
     instructions=(
-        "Tools for the Thermomix Cookidoo platform: search recipes, read them, and create "
-        "or edit the user's own custom recipes. Write recipes with generate_recipe_structure: "
-        "steps that use the Thermomix are structured, so their settings are preset on the "
-        "machine. Always show a recipe to the user and get explicit approval before creating "
-        "or updating it."
+        "Tools for the Thermomix Cookidoo platform: search recipes, read them, and create, "
+        "copy, edit or delete the user's own custom recipes. Write recipes with "
+        "generate_recipe_structure: steps that use the Thermomix are structured, so their "
+        "settings are preset on the machine. Always show a recipe to the user and get explicit "
+        "approval before creating, updating or deleting it."
     ),
     lifespan=lifespan,
 )
@@ -117,6 +119,24 @@ def _check_rendering(recipe: CustomRecipe) -> None:
             to_instruction(step, language)
         except ValueError as e:
             raise ToolError(f"Validation failed: step {number}: {e}") from e
+
+
+def _check_id(recipe_id: str) -> str:
+    """Refuse anything but an ID, as it becomes part of the URL of the request."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", recipe_id):
+        raise ToolError(f"Invalid recipe ID: {recipe_id!r}")
+    return recipe_id
+
+
+def _written_steps(recipe: CustomRecipe) -> str:
+    """The steps as Cookidoo shows them, with the settings written into the text."""
+    language = _get_service().settings.language
+    lines = ["Steps as shown on Cookidoo:"]
+    for number, step in enumerate(recipe.steps, 1):
+        instruction = to_instruction(step, language)
+        text = instruction if isinstance(instruction, str) else instruction.text
+        lines.append(f"{number}. {text}")
+    return "\n".join(lines)
 
 
 def _minutes(seconds: int | None) -> str:
@@ -257,7 +277,7 @@ async def get_custom_recipe(recipe_id: str) -> str:
     except Exception as e:
         raise ToolError(f"Failed to get custom recipe: {_describe(e)}") from e
 
-    steps = [from_raw(instruction) for instruction in instructions]
+    steps = [from_raw(instruction, r.ingredients) for instruction in instructions]
     lossy = [
         str(number)
         for number, (instruction, step) in enumerate(zip(instructions, steps, strict=True), 1)
@@ -266,9 +286,9 @@ async def get_custom_recipe(recipe_id: str) -> str:
     warning = ""
     if lossy:
         warning = (
-            f"Warning: step(s) {', '.join(lossy)} have machine settings this server does not "
-            "support. They are missing below, and update_custom_recipe would remove them from "
-            "the recipe (the text stays). Tell the user before updating.\n\n"
+            f"Warning: step(s) {', '.join(lossy)} have machine settings, or ranges of values "
+            "written with them, that this server cannot represent. They are missing below, and "
+            "update_custom_recipe would remove them. Tell the user before updating.\n\n"
         )
     total_time = max(1, round(r.total_time / 60))
     recipe = {
@@ -367,10 +387,13 @@ async def upload_custom_recipe(recipe_json: str) -> str:
         created = await _get_service().create_custom_recipe(recipe)
     except Exception as e:
         raise ToolError(f"Upload failed: {_describe(e)}") from e
-    return f"Recipe '{created.name}' created.\nRecipe ID: {created.id}\nURL: {created.url}"
+    return (
+        f"Recipe '{created.name}' created.\nRecipe ID: {created.id}\nURL: {created.url}\n\n"
+        f"{_written_steps(recipe)}"
+    )
 
 
-@mcp.tool(annotations={**WRITE, "destructiveHint": True, "idempotentHint": True})
+@mcp.tool(annotations={**DESTRUCTIVE, "idempotentHint": True})
 async def update_custom_recipe(recipe_id: str, recipe_json: str) -> str:
     """
     Replace the content of an existing custom recipe on Cookidoo.
@@ -388,7 +411,68 @@ async def update_custom_recipe(recipe_id: str, recipe_json: str) -> str:
         updated = await _get_service().update_custom_recipe(recipe_id, recipe)
     except Exception as e:
         raise ToolError(f"Update failed: {_describe(e)}") from e
-    return f"Recipe '{updated.name}' updated.\nRecipe ID: {updated.id}\nURL: {updated.url}"
+    return (
+        f"Recipe '{updated.name}' updated.\nRecipe ID: {updated.id}\nURL: {updated.url}\n\n"
+        f"{_written_steps(recipe)}"
+    )
+
+
+@mcp.tool(annotations=WRITE)
+async def copy_recipe_to_custom(
+    recipe_id: str, servings: Annotated[int, Field(ge=1, le=MAX_SERVINGS)] | None = None
+) -> str:
+    """
+    Copy a Cookidoo catalogue recipe into a new custom recipe on the user's account.
+
+    Use it to adapt a catalogue recipe: read the copy with get_custom_recipe, edit it and save
+    it with update_custom_recipe. The catalogue recipe is not changed, and each call creates
+    another copy. Only call this when the user asked for a copy or agreed to it.
+
+    Args:
+        recipe_id: The catalogue recipe ID returned by search_recipes (e.g. "r59322")
+        servings: Servings of the copy, to scale the recipe (default: as the original).
+            Cookidoo only offers some sizes for each recipe
+    """
+    _check_id(recipe_id)
+    try:
+        copy = await _get_service().copy_recipe_to_custom(recipe_id, servings)
+    except Exception as e:
+        hint = ""
+        if servings is not None and getattr(e.__cause__, "status", None) == 404:
+            hint = f". Cookidoo may not offer this recipe for {servings} servings: try without"
+        raise ToolError(f"Copy failed: {_describe(e)}{hint}") from e
+    return (
+        f"Recipe copied as '{copy.name}' ({copy.serving_size} servings).\n"
+        f"Custom recipe ID: {copy.id}\nURL: {copy.url}"
+    )
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def delete_custom_recipe(recipe_id: str, confirm: bool = False) -> str:
+    """
+    Permanently delete one of the user's custom recipes. This cannot be undone.
+
+    Without confirm=true, nothing is deleted and the name of the recipe is returned: show it
+    to the user, and only pass confirm=true after their explicit approval.
+
+    Args:
+        recipe_id: The custom recipe ID returned by list_custom_recipes
+        confirm: True once the user approved the deletion of this recipe
+    """
+    _check_id(recipe_id)
+    service = _get_service()
+    try:
+        recipe, _ = await service.get_custom_recipe(recipe_id)
+        if confirm:
+            await service.delete_custom_recipe(recipe_id)
+    except Exception as e:
+        raise ToolError(f"Delete failed: {_describe(e)}") from e
+    if not confirm:
+        return (
+            f"Nothing deleted yet. This would permanently delete '{recipe.name}' "
+            f"({recipe_id}). Ask the user to confirm, then call again with confirm=true."
+        )
+    return f"Recipe '{recipe.name}' ({recipe_id}) deleted."
 
 
 @mcp.prompt
