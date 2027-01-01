@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [1.3.0] - 2027-01-01
+
+### Added
+- Settings written into the steps are in Portuguese when the account's language is Portuguese
+  (#14, by @joaorua)
+- `LICENSE` file (MIT, as already declared)
 
 ### Fixed
 - Several tool calls sent at once before the first login could fail with "Session is closed":
