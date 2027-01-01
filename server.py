@@ -255,9 +255,10 @@ async def generate_recipe_structure(
     """
     Generate and validate a recipe structure ready for upload to Cookidoo.
 
-    Every step where the Thermomix runs MUST be a structured step, so that its settings are
-    preset on the machine in guided cooking. Settings written as plain text ("5 sec/vitesse 5")
-    are rejected. Plain text is only for steps without the machine (preheat the oven, serve…).
+    Every step where the Thermomix runs should be a structured step, so that its settings are
+    preset on the machine in guided cooking. Settings written as plain text ("5 sec/speed 5")
+    are accepted but not preset: keep plain text for steps without the machine (preheat the
+    oven, serve…).
 
     Structured step: {"text": "… {settings} …", "settings": [...], "ingredients": [...]}
     - The text holds one {settings} placeholder per setting. The server writes the setting
@@ -311,7 +312,7 @@ async def upload_custom_recipe(recipe_json: str) -> str:
     """
     Create a brand new custom recipe on the user's Cookidoo account.
 
-    Build the recipe with generate_recipe_structure first: steps that use the Thermomix must
+    Build the recipe with generate_recipe_structure first: steps that use the Thermomix should
     be structured steps, so their settings are preset on the machine. Only call this after
     the user explicitly approved the recipe.
 
