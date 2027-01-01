@@ -92,6 +92,8 @@ uv run fastmcp dev inspector fastmcp.json           # MCP Inspector
 | `generate_recipe_structure` | Validate a new recipe and return its JSON |
 | `upload_custom_recipe` | Create a custom recipe from that JSON |
 | `update_custom_recipe` | Replace an existing custom recipe with that JSON |
+| `copy_recipe_to_custom` | Copy a catalogue recipe into your custom recipes, to adapt it |
+| `delete_custom_recipe` | Permanently delete a custom recipe, after confirmation |
 
 ## Recipe steps
 

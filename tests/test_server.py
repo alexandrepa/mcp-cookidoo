@@ -48,6 +48,8 @@ def service(monkeypatch):
         "get_custom_recipe",
         "create_custom_recipe",
         "update_custom_recipe",
+        "copy_recipe_to_custom",
+        "delete_custom_recipe",
     ):
         monkeypatch.setattr(svc, name, AsyncMock())
     monkeypatch.setattr(server, "_cookidoo_service", svc)
@@ -73,6 +75,8 @@ async def test_all_tools_registered():
         "generate_recipe_structure",
         "upload_custom_recipe",
         "update_custom_recipe",
+        "copy_recipe_to_custom",
+        "delete_custom_recipe",
     }
     assert prompts == {"create_thermomix_recipe"}
 
@@ -448,6 +452,71 @@ async def test_refused_login_hides_the_url(login, query, expected):
     assert expected in str(raised.value)
     assert "username=" not in str(raised.value)
     assert svc._session is None
+
+
+@pytest.mark.parametrize("update", [False, True])
+async def test_saved_recipe_shows_the_written_steps(service, update):
+    saved = SimpleNamespace(name="Soupe", id="01ABC", url="https://x")
+    service.create_custom_recipe.return_value = service.update_custom_recipe.return_value = saved
+    recipe = {"name": "Soupe", "ingredients": ["1 oignon"], "steps": ["Éplucher.", SAUTE]}
+    args = {"recipe_json": json.dumps(recipe)}
+    if update:
+        text = await call("update_custom_recipe", recipe_id="01ABC", **args)
+    else:
+        text = await call("upload_custom_recipe", **args)
+    assert "Recipe ID: 01ABC" in text
+    assert text.endswith("1. Éplucher.\n2. Faire revenir l'oignon 3 min/120°C/vitesse 1.")
+
+
+async def test_copy_recipe(service):
+    service.copy_recipe_to_custom.return_value = SimpleNamespace(
+        name="Risotto", serving_size=6, id="01NEW", url="https://x"
+    )
+    text = await call("copy_recipe_to_custom", recipe_id="r59322", servings=6)
+    assert "'Risotto' (6 servings)" in text and "Custom recipe ID: 01NEW" in text
+    service.copy_recipe_to_custom.assert_awaited_once_with("r59322", 6)
+
+    service.copy_recipe_to_custom.side_effect = http_error(400, "Bad Request")
+    with pytest.raises(ToolError, match="may not offer this recipe for 5 servings"):
+        await call("copy_recipe_to_custom", recipe_id="r59322", servings=5)
+    with pytest.raises(ToolError) as raised:
+        await call("copy_recipe_to_custom", recipe_id="r59322")
+    assert "servings" not in str(raised.value)
+
+
+async def test_service_copies_with_the_original_servings(monkeypatch):
+    api = AsyncMock()
+    api.get_recipe_details.return_value = SimpleNamespace(serving_size=4)
+    svc = CookidooService(CookidooSettings(email="a@b.c", password="x"))
+    monkeypatch.setattr(svc, "client", AsyncMock(return_value=api))
+    await svc.copy_recipe_to_custom("r59322")
+    await svc.copy_recipe_to_custom("r59322", 2)
+    assert [c.args for c in api.add_custom_recipe_from.await_args_list] == [
+        ("r59322", 4),
+        ("r59322", 2),
+    ]
+
+
+async def test_delete_needs_confirmation(service):
+    service.get_custom_recipe.return_value = custom_recipe(["Servir."], ["1 oignon"])
+    text = await call("delete_custom_recipe", recipe_id="01ABC")
+    assert "Nothing deleted" in text and "'Soupe'" in text
+    service.delete_custom_recipe.assert_not_awaited()
+
+    text = await call("delete_custom_recipe", recipe_id="01ABC", confirm=True)
+    assert text == "Recipe 'Soupe' (01ABC) deleted."
+    service.delete_custom_recipe.assert_awaited_once_with("01ABC")
+
+
+@pytest.mark.parametrize("recipe_id", ["", "..", "01ABC/../x", "01ABC?x=1"])
+async def test_copy_and_delete_refuse_invalid_ids(service, recipe_id):
+    with pytest.raises(ToolError, match="Invalid recipe ID"):
+        await call("delete_custom_recipe", recipe_id=recipe_id, confirm=True)
+    with pytest.raises(ToolError, match="Invalid recipe ID"):
+        await call("copy_recipe_to_custom", recipe_id=recipe_id)
+    service.get_custom_recipe.assert_not_awaited()
+    service.delete_custom_recipe.assert_not_awaited()
+    service.copy_recipe_to_custom.assert_not_awaited()
 
 
 async def test_tool_description_recommends_structured_steps():
