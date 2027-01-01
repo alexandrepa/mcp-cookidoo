@@ -306,6 +306,34 @@ async def test_recipes_read_can_be_saved_again(service, stored, expected):
     assert {key: data[key] for key in expected} == expected
 
 
+async def test_partial_ingredient_links_round_trip(service):
+    link = {"text": "20 g de beurre", "ingredient": "20 g de beurre", "partial": True}
+    step = {**SAUTE, "text": "Mettre 20 g de beurre et l'oignon {settings}."}
+    step["ingredients"] = [link, *SAUTE["ingredients"]]
+    ingredients = ["70 g de beurre", "1 oignon"]
+    service.get_custom_recipe.return_value = custom_recipe([Step(**step)], ingredients)
+
+    text = await call("get_custom_recipe", recipe_id="01ABC")
+    assert text.startswith("URL: ")
+    recipe_json = text.split("\n\n", 1)[1]
+    assert json.loads(recipe_json)["steps"] == [step]  # only the partial link is marked
+
+    saved = SimpleNamespace(name="Soupe", id="01ABC", url="https://x")
+    service.update_custom_recipe.return_value = saved
+    await call("update_custom_recipe", recipe_id="01ABC", recipe_json=recipe_json)
+    sent = service.update_custom_recipe.await_args.args[1]
+    raw = Cookidoo._process_recipe_steps([to_instruction(sent.steps[0], "fr-FR")], ingredients)
+    assert raw[0]["annotations"][1] == {
+        "type": "INGREDIENT",
+        "data": {"description": "20 g de beurre"},
+        "position": {"offset": 7, "length": 14},
+    }
+
+    del link["partial"]
+    with pytest.raises(ToolError, match="not in the ingredient list"):
+        await call("generate_recipe_structure", name="Soupe", ingredients=ingredients, steps=[step])
+
+
 async def test_get_custom_recipe_warns_about_unsupported_settings(service):
     recipe, raw = custom_recipe(["Éplucher.", Step(**SAUTE)], ["1 oignon"])
     raw.append(
@@ -476,7 +504,7 @@ async def test_copy_recipe(service):
     assert "'Risotto' (6 servings)" in text and "Custom recipe ID: 01NEW" in text
     service.copy_recipe_to_custom.assert_awaited_once_with("r59322", 6)
 
-    service.copy_recipe_to_custom.side_effect = http_error(400, "Bad Request")
+    service.copy_recipe_to_custom.side_effect = http_error(404, "Not Found")
     with pytest.raises(ToolError, match="may not offer this recipe for 5 servings"):
         await call("copy_recipe_to_custom", recipe_id="r59322", servings=5)
     with pytest.raises(ToolError) as raised:

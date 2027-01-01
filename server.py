@@ -277,7 +277,7 @@ async def get_custom_recipe(recipe_id: str) -> str:
     except Exception as e:
         raise ToolError(f"Failed to get custom recipe: {_describe(e)}") from e
 
-    steps = [from_raw(instruction) for instruction in instructions]
+    steps = [from_raw(instruction, r.ingredients) for instruction in instructions]
     lossy = [
         str(number)
         for number, (instruction, step) in enumerate(zip(instructions, steps, strict=True), 1)
@@ -438,7 +438,7 @@ async def copy_recipe_to_custom(
         copy = await _get_service().copy_recipe_to_custom(recipe_id, servings)
     except Exception as e:
         hint = ""
-        if servings is not None and getattr(e.__cause__, "status", None) in (400, 422):
+        if servings is not None and getattr(e.__cause__, "status", None) == 404:
             hint = f". Cookidoo may not offer this recipe for {servings} servings: try without"
         raise ToolError(f"Copy failed: {_describe(e)}{hint}") from e
     return (

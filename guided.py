@@ -216,7 +216,11 @@ def to_instruction(step: str | Step, language: str) -> str | CookidooInstruction
         text = text.replace(PLACEHOLDER, slot, 1)
         annotations.append(_annotation(settings, slot))
     for link in step.ingredients:
-        annotations.append(CookidooIngredientAnnotation(link.text, link.ingredient))
+        if link.partial:  # cookidoo-api only accepts lines of the ingredient list
+            data = {"description": link.ingredient}
+            annotations.append(CookidooCustomAnnotation("INGREDIENT", link.text, data))
+        else:
+            annotations.append(CookidooIngredientAnnotation(link.text, link.ingredient))
     return CookidooInstruction(text, annotations=annotations)
 
 
@@ -270,8 +274,13 @@ def _settings(annotation: Mapping) -> StepSettings | None:
         return None
 
 
-def from_raw(instruction: object) -> str | Step:
-    """A step from Cookidoo's raw custom-recipe JSON, in the format accepted by CustomRecipe."""
+def from_raw(instruction: object, listed: list[str] | None = None) -> str | Step:
+    """
+    A step from Cookidoo's raw custom-recipe JSON, in the format accepted by CustomRecipe.
+
+    Catalogue recipes link parts of an ingredient ("20 g of butter"): links that are not in
+    `listed`, the recipe's ingredient list, are marked as partial.
+    """
     if isinstance(instruction, str):
         return instruction
     if not isinstance(instruction, Mapping):
@@ -301,7 +310,11 @@ def from_raw(instruction: object) -> str | Step:
         start = end
     used = [span for span, _ in found]
     ingredients = [
-        IngredientLink(text=text[begin:end], ingredient=description)
+        IngredientLink(
+            text=text[begin:end],
+            ingredient=description,
+            partial=listed is not None and description not in listed,
+        )
         for (begin, end), description in sorted(links)
         if not any(begin < e and s < end for s, e in used)
     ]

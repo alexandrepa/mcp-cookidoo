@@ -11,6 +11,8 @@
 ### Changed
 - `upload_custom_recipe` and `update_custom_recipe` return the steps as Cookidoo shows them, with
   the settings written out
+- Recipes whose steps link part of an ingredient ("20 g of butter" out of 70 g), as copies of
+  catalogue recipes do, can be updated: those links are marked with `partial`
 
 These come from ideas in @herp75's fork (#12)
 

@@ -133,6 +133,15 @@ class IngredientLink(BaseModel):
 
     text: str = Field(..., min_length=1, description='Words of the step text, e.g. "les oignons"')
     ingredient: str = Field(..., min_length=1, description="The ingredient line, exactly as listed")
+    partial: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description=(
+            'True when the step uses part of a listed ingredient, e.g. "20 g of butter" out of '
+            '"70 g of butter": ingredient is then that part, not a line of the list. Set by '
+            "get_custom_recipe; keep it when editing"
+        ),
+    )
 
 
 class Step(BaseModel):
@@ -223,7 +232,7 @@ class CustomRecipe(BaseModel):
                     f"Step {number}: {PLACEHOLDER} needs a step object with its settings"
                 )
             for link in [] if isinstance(step, str) else step.ingredients:
-                if link.ingredient not in self.ingredients:
+                if not link.partial and link.ingredient not in self.ingredients:
                     raise ValueError(
                         f"Step {number}: {link.ingredient!r} is not in the ingredient list"
                     )
