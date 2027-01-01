@@ -16,7 +16,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from cookidoo_service import CookidooService, load_cookidoo_settings
-from guided import from_raw
+from guided import from_raw, to_instruction
 from schemas import CustomRecipe, Step
 
 PROMPTS_DIR = Path(__file__).parent
@@ -100,6 +100,19 @@ def _parse_recipe_json(recipe_json: str) -> CustomRecipe:
         return CustomRecipe.model_validate_json(recipe_json)
     except ValidationError as e:
         raise ToolError(f"Invalid recipe data: {e}") from e
+
+
+def _check_rendering(recipe: CustomRecipe) -> None:
+    """Refuse the steps the upload would refuse once their settings are written out."""
+    try:
+        language = _get_service().settings.language
+    except ToolError:
+        return  # not configured: recipes can still be validated, but not uploaded
+    for number, step in enumerate(recipe.steps, 1):
+        try:
+            to_instruction(step, language)
+        except ValueError as e:
+            raise ToolError(f"Validation failed: step {number}: {e}") from e
 
 
 def _minutes(seconds: int | None) -> str:
@@ -314,6 +327,7 @@ async def generate_recipe_structure(
         )
     except ValidationError as e:
         raise ToolError(f"Validation failed: {e}") from e
+    _check_rendering(recipe)
     return recipe.model_dump_json(indent=2)
 
 

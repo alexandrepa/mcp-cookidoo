@@ -1,10 +1,16 @@
+import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from aiohttp import ClientResponseError
-from cookidoo_api import Cookidoo, CookidooLocalizationConfig, CookidooRequestException
+from cookidoo_api import (
+    Cookidoo,
+    CookidooAuthException,
+    CookidooLocalizationConfig,
+    CookidooRequestException,
+)
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from yarl import URL
@@ -298,6 +304,67 @@ async def test_generate_accepts_structured_steps(service):
 async def test_generate_rejects_invalid_steps(service, steps):
     with pytest.raises(ToolError):
         await call("generate_recipe_structure", name="Soupe", ingredients=["1 oignon"], steps=steps)
+
+
+async def test_generate_rejects_steps_the_upload_would_refuse(service):
+    step = {"text": "Rice cooker {settings}", "settings": [{"mode": "rice_cooker"}]}
+    with pytest.raises(ToolError, match="step 2: 'Rice cooker' is written twice"):
+        await call(
+            "generate_recipe_structure", name="Riz", ingredients=["riz"], steps=["Rincer.", step]
+        )
+
+
+async def test_generate_works_without_configuration(monkeypatch):
+    monkeypatch.setattr(server, "_cookidoo_service", None)
+    monkeypatch.setattr(server, "load_cookidoo_settings", Mock(side_effect=ValueError("Missing")))
+    generated = await call(
+        "generate_recipe_structure", name="Soupe", ingredients=["1 oignon"], steps=[SAUTE]
+    )
+    assert json.loads(generated)["name"] == "Soupe"
+
+
+@pytest.fixture
+def login(monkeypatch):
+    """Mocked Cookidoo.login, behind a real CookidooService."""
+
+    async def slow_login():
+        await asyncio.sleep(0.01)
+
+    mocked = AsyncMock(side_effect=slow_login)
+    monkeypatch.setattr(Cookidoo, "login", mocked)
+    site = CookidooLocalizationConfig(country_code="fr", language="fr-FR")
+    monkeypatch.setattr("cookidoo_service.get_localization_options", AsyncMock(return_value=[site]))
+    return mocked
+
+
+async def test_concurrent_first_calls_share_one_login(login):
+    svc = CookidooService(CookidooSettings(email="a@b.c", password="x"))
+    clients = await asyncio.gather(*(svc.client() for _ in range(3)))
+    assert login.await_count == 1
+    assert all(client is clients[0] for client in clients)
+    assert not svc._session.closed
+
+    assert await svc.login() is not clients[0]  # an explicit login is always a fresh one
+    await svc.close()
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("?error=invalid_username_password&username=a%40b.c", "rejected the email or password"),
+        ("?error=blocked&username=a%40b.c", "https://login.example (blocked)"),
+        ("?username=a%40b.c", "https://login.example"),
+    ],
+)
+async def test_refused_login_hides_the_url(login, query, expected):
+    prefix = "Login flow redirected off the authentication host: "
+    login.side_effect = CookidooAuthException(f"{prefix}https://login.example/page{query}")
+    svc = CookidooService(CookidooSettings(email="a@b.c", password="x"))
+    with pytest.raises(CookidooAuthException) as raised:
+        await svc.client()
+    assert expected in str(raised.value)
+    assert "username=" not in str(raised.value)
+    assert svc._session is None
 
 
 async def test_tool_description_recommends_structured_steps():
