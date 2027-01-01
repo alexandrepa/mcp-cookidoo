@@ -144,4 +144,4 @@ This project is built on top of [cookidoo-api](https://github.com/miaucl/cookido
 
 ## License
 
-MIT
+[MIT](LICENSE)
