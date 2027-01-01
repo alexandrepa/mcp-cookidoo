@@ -7,10 +7,12 @@ Module to encapsulate all cookidoo-api logic for interacting with the Cookidoo p
 import asyncio
 import os
 from dataclasses import dataclass
+from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import ClientSession
 from cookidoo_api import (
     Cookidoo,
+    CookidooAuthException,
     CookidooConfig,
     CookidooCreateCustomRecipe,
     CookidooCustomRecipe,
@@ -119,6 +121,24 @@ def load_cookidoo_settings() -> CookidooSettings:
     )
 
 
+def _readable_login_error(error: CookidooAuthException) -> CookidooAuthException:
+    """
+    The same error without the URL cookidoo-api quotes when Cookidoo refuses a login: the
+    reason is buried in its query string, which may also contain the account's email.
+    """
+    message, found, url = str(error).partition("https://")
+    if not found:
+        return error
+    parts = urlsplit(found + url)
+    code = parse_qs(parts.query).get("error", [""])[0]
+    if code == "invalid_username_password":
+        return CookidooAuthException(
+            "Cookidoo rejected the email or password. Check COOKIDOO_EMAIL and COOKIDOO_PASSWORD."
+        )
+    reason = f" ({code})" if code else ""
+    return CookidooAuthException(f"{message}{parts.scheme}://{parts.hostname}{reason}")
+
+
 class CookidooService:
     """Service class for managing Cookidoo API interactions."""
 
@@ -137,40 +157,53 @@ class CookidooService:
             CookidooException: If authentication fails
         """
         async with self._lock:
-            await self._close_session()
+            return await self._login()
 
-            localizations = await get_localization_options(
-                country=self.settings.country, language=self.settings.language
+    async def _login(self) -> Cookidoo:
+        """Log in with a new session. Call with the lock held."""
+        await self._close_session()
+
+        localizations = await get_localization_options(
+            country=self.settings.country, language=self.settings.language
+        )
+        if not localizations:
+            raise ValueError(
+                f"No Cookidoo site for country '{self.settings.country}' and "
+                f"language '{self.settings.language}'"
             )
-            if not localizations:
-                raise ValueError(
-                    f"No Cookidoo site for country '{self.settings.country}' and "
-                    f"language '{self.settings.language}'"
-                )
 
-            self._session = ClientSession()
-            try:
-                client = SectionedCookidoo(
-                    session=self._session,
-                    cfg=CookidooConfig(
-                        email=self.settings.email,
-                        password=self.settings.password,
-                        localization=localizations[0],
-                    ),
-                )
-                await client.login()
-            except BaseException:
-                await self._close_session()
-                raise
+        self._session = ClientSession()
+        try:
+            client = SectionedCookidoo(
+                session=self._session,
+                cfg=CookidooConfig(
+                    email=self.settings.email,
+                    password=self.settings.password,
+                    localization=localizations[0],
+                ),
+            )
+            await client.login()
+        except CookidooAuthException as e:
+            await self._close_session()
+            raise _readable_login_error(e) from None
+        except BaseException:
+            await self._close_session()
+            raise
 
-            self._api_client = client
-            return client
+        self._api_client = client
+        return client
 
     async def client(self) -> Cookidoo:
-        """Return the authenticated client, logging in on first use."""
-        if self._api_client is None:
-            return await self.login()
-        return self._api_client
+        """
+        Return the authenticated client, logging in on first use.
+
+        Concurrent first calls share one login: each login closes the previous session,
+        which the other calls would be using.
+        """
+        if self._api_client is not None:
+            return self._api_client
+        async with self._lock:
+            return self._api_client or await self._login()
 
     async def _close_session(self) -> None:
         self._api_client = None

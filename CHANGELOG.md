@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Several tool calls sent at once before the first login could fail with "Session is closed":
+  they now share one login (#12, reported by @herp75)
+- `generate_recipe_structure` accepted steps that the upload then refused, when the text already
+  contained the written setting, e.g. "Rice cooker {settings}" (#12, reported by @herp75)
+- A refused login shows a readable error instead of a long URL, which could contain the
+  account's email
+
 ## [1.2.0] - 2027-01-01
 
 ### Changed
