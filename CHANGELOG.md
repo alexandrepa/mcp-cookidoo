@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.0] - 2027-01-01
+
+### Changed
+- The tool descriptions now state the structured step format and recommend it for every step
+  that uses the Thermomix, since some MCP clients only show the first part of a tool
+  description and not the server instructions or prompts. Plain-text steps are still accepted
+
+### Fixed
+- Creating and updating custom recipes failed with a 400: Cookidoo only accepts one section of
+  a recipe per request (#16), and rejects changes for about two seconds after a creation (#17)
+
 ## [1.1.0] - 2026-10-20
 
 ### Added

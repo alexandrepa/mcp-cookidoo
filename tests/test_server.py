@@ -73,7 +73,7 @@ async def test_all_tools_registered():
 
 async def test_server_reports_project_version():
     async with Client(server.mcp) as client:
-        assert client.server_info.version == server.VERSION == "1.1.0"
+        assert client.server_info.version == server.VERSION == "1.2.0"
 
 
 async def test_generate_recipe_structure_round_trips_to_upload(service):
@@ -298,6 +298,14 @@ async def test_generate_accepts_structured_steps(service):
 async def test_generate_rejects_invalid_steps(service, steps):
     with pytest.raises(ToolError):
         await call("generate_recipe_structure", name="Soupe", ingredients=["1 oignon"], steps=steps)
+
+
+async def test_tool_description_recommends_structured_steps():
+    async with Client(server.mcp) as client:
+        tools = {t.name: t for t in await client.list_tools()}
+    description = tools["generate_recipe_structure"].description
+    assert "should be a structured step" in description.split("\n\n")[1]
+    assert "generate_recipe_structure" in tools["upload_custom_recipe"].description
 
 
 async def test_get_custom_recipe_round_trips_structured_steps(service):
