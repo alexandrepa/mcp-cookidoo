@@ -47,6 +47,21 @@ class ManualSettings(_Settings):
     )
     speed: Speed = Field(..., description=_SPEED)
     reverse: bool = Field(default=False, description="Reverse blade direction")
+    time_max: int | None = Field(
+        default=None,
+        le=MAX_TIME,
+        exclude_if=lambda value: value is None,
+        description=(
+            'End of a time range in seconds, only written in the text ("12-13 min"): the '
+            "machine is preset to time"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def check_range(self) -> "ManualSettings":
+        if self.time_max is not None and self.time_max <= self.time:
+            raise ValueError("time_max must be greater than time")
+        return self
 
 
 class DoughSettings(_Settings):

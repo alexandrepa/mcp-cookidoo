@@ -114,7 +114,7 @@ A setting's `mode` selects its fields. The limits are those the Cookidoo API acc
 
 | `mode` | Fields | Written as (fr) |
 | --- | --- | --- |
-| `manual` (default) | `time` (s, up to 99 h 59), `temperature` (optional: `"37"`…`"95"` by 5, `"98"`, `"100"`…`"120"` by 5, or `"varoma"`), `speed`, `reverse` | `3 min/120°C/vitesse 1` |
+| `manual` (default) | `time` (s, up to 99 h 59), `temperature` (optional: `"37"`…`"95"` by 5, `"98"`, `"100"`…`"120"` by 5, or `"varoma"`), `speed`, `reverse`, `time_max` (optional, end of a range only written in the text: `12-13 min`) | `3 min/120°C/vitesse 1` |
 | `dough` | `time` | `Pétrin/2 min` |
 | `browning` | `time` (up to 30 min), `temperature` (`"140"`…`"160"` by 5), `power` (`gentle`, `intense`) | `Rissolage/5 min/160°C/intense` |
 | `steaming` | `time`, `speed` (up to `"5"`), `reverse`, `accessory` (`varoma`, `simmering_basket`, `varoma_and_simmering_basket`) | `Cuisson vapeur/20 min/Varoma/vitesse 1` |

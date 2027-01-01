@@ -2,7 +2,7 @@ import pytest
 from cookidoo_api import Cookidoo
 from pydantic import ValidationError
 
-from guided import format_time, from_raw, render, to_instruction
+from guided import format_time, from_raw, loses_settings, render, to_instruction
 from schemas import CustomRecipe, Step
 
 INGREDIENTS = ["1 oignon", "500 g de farine"]
@@ -320,3 +320,49 @@ def test_step_checks():
             ingredients=["a"],
             steps=[step("Ajouter le sel.", ingredients=[{"text": "le sel", "ingredient": "sel"}])],
         )
+
+
+def timed(slot, **data):
+    return {
+        "type": "STEP",
+        "text": f"Cuire {slot}.",
+        "annotations": [
+            {"type": "TTS", "position": {"offset": 6, "length": len(slot)}, "data": data}
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("slot", "time", "time_max", "written"),
+    [
+        ("12-13 min/vitesse 1", 720, 780, "12-13 min/vitesse 1"),
+        ("10 – 12 min/vitesse 1", 600, 720, "10-12 min/vitesse 1"),
+        ("5-10 sec/vitesse 1", 5, 10, "5-10 sec/vitesse 1"),
+        ("1-1,5 h/vitesse 1", 3600, 5400, "60-90 min/vitesse 1"),
+        ("90-120 sec/vitesse 1", 90, 120, "90-120 sec/vitesse 1"),
+    ],
+)
+def test_time_ranges_are_kept(slot, time, time_max, written):
+    stored = timed(slot, time=time, speed="1")
+    read = from_raw(stored)
+    assert read.settings[0].time_max == time_max
+    assert not loses_settings(stored, read)
+    sent = wire(to_instruction(read, "fr-FR"))
+    assert sent["text"] == f"Cuire {written}."
+    assert sent["annotations"][0]["data"] == {"time": time, "speed": "1"}
+    assert from_raw(sent) == read
+
+
+def test_other_ranges_are_reported():
+    stored = timed("5 sec/vitesse 4-6", time=5, speed="4")
+    read = from_raw(stored)
+    assert read.settings[0].time_max is None
+    assert loses_settings(stored, read)
+    for slot, time in (("12-13 min/vitesse 1-2", 720), ("45 sec-1 min/vitesse 1", 45)):
+        stored = timed(slot, time=time, speed="1")
+        assert loses_settings(stored, from_raw(stored))
+
+
+def test_time_range_must_increase():
+    with pytest.raises(ValidationError, match="time_max"):
+        step("Cuire {settings}.", {"time": 60, "time_max": 60, "speed": "1"})

@@ -286,9 +286,9 @@ async def get_custom_recipe(recipe_id: str) -> str:
     warning = ""
     if lossy:
         warning = (
-            f"Warning: step(s) {', '.join(lossy)} have machine settings this server does not "
-            "support. They are missing below, and update_custom_recipe would remove them from "
-            "the recipe (the text stays). Tell the user before updating.\n\n"
+            f"Warning: step(s) {', '.join(lossy)} have machine settings, or ranges of values "
+            "written with them, that this server cannot represent. They are missing below, and "
+            "update_custom_recipe would remove them. Tell the user before updating.\n\n"
         )
     total_time = max(1, round(r.total_time / 60))
     recipe = {

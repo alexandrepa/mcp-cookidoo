@@ -5,6 +5,7 @@ Converts structured steps to and from the Cookidoo annotations that preset the T
 (time, temperature, speed, direction, modes) and link ingredient mentions to the list.
 """
 
+import re
 from collections.abc import Mapping
 
 from cookidoo_api import (
@@ -17,6 +18,7 @@ from cookidoo_api import (
 from pydantic import TypeAdapter, ValidationError
 
 from schemas import (
+    MAX_TIME,
     PLACEHOLDER,
     BlendSettings,
     BrowningSettings,
@@ -99,6 +101,9 @@ _ACCESSORIES = {
     "varoma_and_simmering_basket": "VaromaAndSimmeringBasket",
 }
 _SETTINGS = TypeAdapter(StepSettings)
+# A range written in the settings of a step, e.g. "12-13 min"
+_RANGE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[-‑–—]\s*(\d+(?:[.,]\d+)?)")
+_ANY_RANGE = re.compile(r"\d\s*(?:[^\W\d]+\.?)?\s*[-‑–—]\s*\d")  # also "45 sec-1 min"
 
 
 def _words(language: str) -> dict[str, str]:
@@ -117,6 +122,23 @@ def format_time(seconds: float, words: dict[str, str] | None = None) -> str:
     return " ".join(f"{value} {unit}" for value, unit in parts if value)
 
 
+def _format_range(start: int, end: int, words: dict[str, str]) -> str:
+    """A range in the largest unit that divides both times, as "12-13 min" or "90-120 sec"."""
+    units = ((3600, "h"), (60, "min"), (1, "sec"))
+    factor, unit = next(u for u in units if start % u[0] == end % u[0] == 0)
+    return f"{start // factor}-{end // factor} {words.get(unit, unit)}"
+
+
+def _with_range(settings: StepSettings, slot: str) -> StepSettings:
+    """Add the time range written in the text, as the annotation only holds its start."""
+    if isinstance(settings, ManualSettings) and (found := _RANGE.search(slot)):
+        start, end = (float(value.replace(",", ".")) for value in found.groups())
+        for factor in (1, 60, 3600):
+            if start * factor == settings.time and end > start and end * factor <= MAX_TIME:
+                return settings.model_copy(update={"time_max": round(end * factor)})
+    return settings
+
+
 def render(settings: StepSettings, language: str) -> str:
     """Settings as written in the step, e.g. "3 min/120°C/vitesse 1"."""
     words = _words(language)
@@ -126,7 +148,10 @@ def render(settings: StepSettings, language: str) -> str:
 
     match settings:
         case ManualSettings():
-            parts = [format_time(settings.time, words)]
+            if settings.time_max is None:
+                parts = [format_time(settings.time, words)]
+            else:
+                parts = [_format_range(settings.time, settings.time_max, words)]
             if settings.temperature == "varoma":
                 parts.append("Varoma")
             elif settings.temperature is not None:
@@ -299,7 +324,7 @@ def from_raw(instruction: object, listed: list[str] | None = None) -> str | Step
             if isinstance(description, str):
                 links.append((span, description))
         elif settings := _settings(annotation):
-            found.append((span, settings))
+            found.append((span, _with_range(settings, text[slice(*span)])))
     found.sort(key=lambda item: item[0])
     rebuilt, settings_list, start = "", [], 0
     for (begin, end), settings in found:
@@ -324,7 +349,10 @@ def from_raw(instruction: object, listed: list[str] | None = None) -> str | Step
 
 
 def loses_settings(instruction: object, step: str | Step) -> bool:
-    """Whether from_raw dropped machine settings it cannot represent, e.g. an unknown mode."""
+    """
+    Whether from_raw dropped machine settings it cannot represent, e.g. an unknown mode, or a
+    range written in their text, e.g. "speed 4-6".
+    """
     if not isinstance(instruction, Mapping):
         return False
     settings = [
@@ -332,4 +360,9 @@ def loses_settings(instruction: object, step: str | Step) -> bool:
         for annotation in instruction.get("annotations") or []
         if isinstance(annotation, Mapping) and annotation.get("type") != "INGREDIENT"
     ]
-    return len(settings) > (0 if isinstance(step, str) else len(step.settings))
+    kept = [] if isinstance(step, str) else step.settings
+    text = str(instruction.get("text", ""))
+    spans = [_span(text, annotation.get("position")) for annotation in settings]
+    ranges = sum(len(_ANY_RANGE.findall(text[slice(*span)])) for span in spans if span)
+    kept_ranges = sum(getattr(setting, "time_max", None) is not None for setting in kept)
+    return len(settings) > len(kept) or ranges > kept_ranges
